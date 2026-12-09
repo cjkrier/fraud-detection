@@ -27,29 +27,43 @@ def score_transactions(transactions: pd.DataFrame, accounts: pd.DataFrame) -> pd
     return model_frame
 
 
+RISK_ORDER = ["high", "medium", "low"]
+
+
 def summarize_results(scored: pd.DataFrame, chargebacks: pd.DataFrame) -> pd.DataFrame:
+    # Drop exact duplicate records, then collapse to one row per transaction
+    # so repeated chargeback rows cannot double-count fraud or loss dollars.
+    losses = (
+        chargebacks.drop_duplicates()
+        .groupby("transaction_id", as_index=False)["loss_amount_usd"]
+        .sum()
+    )
+
+    df = scored.merge(losses, on="transaction_id", how="left", validate="many_to_one")
+    df["is_chargeback"] = df["loss_amount_usd"].notna().astype(int)
+    df["fraud_loss_usd"] = df["loss_amount_usd"].fillna(0)
+    # A false positive is a legitimate transaction flagged as medium or high risk.
+    df["is_false_positive"] = ((df["risk_label"] != "low") & (df["is_chargeback"] == 0)).astype(int)
+
     summary = (
-        scored.groupby("risk_label", as_index=False)
+        df.groupby("risk_label")
         .agg(
             transactions=("transaction_id", "count"),
             total_amount_usd=("amount_usd", "sum"),
             avg_amount_usd=("amount_usd", "mean"),
+            chargebacks=("is_chargeback", "sum"),
+            fraud_loss_usd=("fraud_loss_usd", "sum"),
+            false_positives=("is_false_positive", "sum"),
         )
-        .sort_values("risk_label")
+        # Always show every risk level, in risk order, even when a level is empty.
+        .reindex(RISK_ORDER, fill_value=0)
+        .rename_axis("risk_label")
+        .reset_index()
     )
 
-    known_fraud = scored.merge(chargebacks[["transaction_id"]], on="transaction_id", how="left", indicator=True)
-    known_fraud["is_chargeback"] = (known_fraud["_merge"] == "both").astype(int)
-
-    fraud_by_label = (
-        known_fraud.groupby("risk_label", as_index=False)
-        .agg(
-            chargebacks=("is_chargeback", "sum")
-        )
-    )
-
-    summary = summary.merge(fraud_by_label, on="risk_label", how="left")
-    summary["chargeback_rate"] = summary["chargebacks"] / summary["transactions"]
+    summary["chargeback_rate"] = (summary["chargebacks"] / summary["transactions"]).fillna(0)
+    total_chargebacks = summary["chargebacks"].sum()
+    summary["share_of_fraud"] = summary["chargebacks"] / total_chargebacks if total_chargebacks else 0.0
     return summary
 
 
