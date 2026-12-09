@@ -4,25 +4,16 @@ invent transactions or fraud dollars on the way to the risk summary.
 These tests check totals only, not which label each transaction gets, so they
 keep passing when the scoring rules are fixed.
 """
-from pathlib import Path
-
-import pandas as pd
 import pytest
 
-from analyze_fraud import score_transactions, summarize_results
+from analyze_fraud import load_inputs, score_transactions, summarize_results
 from features import build_model_frame
-
-REPO_DIR = Path(__file__).resolve().parent
-# The CSVs currently sit next to the code; use data/ instead if it exists.
-CSV_DIR = REPO_DIR / "data" if (REPO_DIR / "data").is_dir() else REPO_DIR
 
 
 @pytest.fixture(scope="module")
 def inputs():
-    accounts = pd.read_csv(CSV_DIR / "accounts.csv")
-    transactions = pd.read_csv(CSV_DIR / "transactions.csv")
-    chargebacks = pd.read_csv(CSV_DIR / "chargebacks.csv")
-    return accounts, transactions, chargebacks
+    # Same loader the report uses, so a wrong data folder fails here too.
+    return load_inputs()
 
 
 def test_every_transaction_matches_one_account(inputs):
