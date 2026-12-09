@@ -55,37 +55,44 @@ def test_failed_logins_add_risk(failed_logins, expected):
     assert score_transaction(make_tx(failed_logins_24h=failed_logins)) == expected
 
 
-def test_score_never_below_zero():
-    tx = make_tx(device_risk_score=90, is_international=1, velocity_24h=10, prior_chargebacks=3)
-    assert score_transaction(tx) == 0
+def test_score_never_above_100():
+    tx = make_tx(
+        device_risk_score=90,
+        is_international=1,
+        amount_usd=5000,
+        velocity_24h=10,
+        failed_logins_24h=10,
+        prior_chargebacks=3,
+    )  # raw points add up to 125
+    assert score_transaction(tx) == 100
 
 
-# --- Known defects ----------------------------------------------------------
-# These describe the correct business behaviour. They fail today because the
-# rules in risk_rules.py are backwards (marked "Flaw" in the code). strict=True
-# makes each test report an error once its rule is fixed, so the marker gets
-# removed and the test becomes a normal, enforced check.
-
-KNOWN_FLAW = "Known defect in risk_rules.py: rule lowers risk instead of raising it"
+# --- Risk signals that were previously backwards ----------------------------
+# Each rule must raise risk, and stronger signals must raise it more.
 
 
-@pytest.mark.xfail(strict=True, reason=KNOWN_FLAW)
-def test_high_device_risk_raises_score():
-    assert score_transaction(make_tx(device_risk_score=80)) > score_transaction(make_tx())
+@pytest.mark.parametrize("device_score, expected", [(39, 0), (40, 10), (69, 10), (70, 25), (95, 25)])
+def test_device_risk_adds_risk(device_score, expected):
+    assert score_transaction(make_tx(device_risk_score=device_score)) == expected
 
 
-@pytest.mark.xfail(strict=True, reason=KNOWN_FLAW)
-def test_international_raises_score():
-    base = make_tx(amount_usd=1200)  # start above 0 so a decrease is visible
-    assert score_transaction({**base, "is_international": 1}) > score_transaction(base)
+def test_international_adds_risk():
+    assert score_transaction(make_tx(is_international=1)) == 15
 
 
-@pytest.mark.xfail(strict=True, reason=KNOWN_FLAW)
-def test_high_velocity_raises_score_more_than_moderate_velocity():
-    assert score_transaction(make_tx(velocity_24h=8)) > score_transaction(make_tx(velocity_24h=4))
+@pytest.mark.parametrize("velocity, expected", [(2, 0), (3, 5), (5, 5), (6, 20), (12, 20)])
+def test_velocity_adds_risk(velocity, expected):
+    assert score_transaction(make_tx(velocity_24h=velocity)) == expected
 
 
-@pytest.mark.xfail(strict=True, reason=KNOWN_FLAW)
-def test_prior_chargebacks_raise_score():
-    base = make_tx(amount_usd=1200)
-    assert score_transaction({**base, "prior_chargebacks": 2}) > score_transaction(base)
+@pytest.mark.parametrize("prior_chargebacks, expected", [(0, 0), (1, 5), (2, 20), (5, 20)])
+def test_prior_chargebacks_add_risk(prior_chargebacks, expected):
+    assert score_transaction(make_tx(prior_chargebacks=prior_chargebacks)) == expected
+
+
+def test_classic_fraud_pattern_is_high_risk():
+    # Risky device, international, rapid-fire transactions: no single signal
+    # reaches "high", but together they must.
+    tx = make_tx(device_risk_score=80, is_international=1, velocity_24h=8)
+    assert score_transaction(tx) == 60
+    assert label_risk(score_transaction(tx)) == "high"
